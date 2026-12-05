@@ -131,13 +131,13 @@ def evaluate(args):
             action, _ = model.predict(obs, deterministic=True)
             obs, _, dones, infos = venv.step(action)
             done = bool(dones[0])
-            if ep < args.gif_episodes:           # เก็บเฟรมเฉพาะ episode แรก ๆ
+            if ep < args.gif_episodes:
                 frames.append(venv.render())
         successes.append(float(infos[0].get("is_success", 0.0)))
-        # ระยะจาก gripper ถึงเป้าหมาย (ใช้ obs ดิบ ไม่ผ่าน normalize)
-        raw = venv.get_original_obs()
+        # obs ก่อน auto-reset (ค่าดิบ ไม่ผ่าน normalize)
+        term = infos[0]["terminal_observation"]
         final_dists.append(
-            np.linalg.norm(raw["achieved_goal"][0] - raw["desired_goal"][0])
+            np.linalg.norm(term["achieved_goal"] - term["desired_goal"])
         )
 
     print(f"Success rate : {np.mean(successes) * 100:.1f}% ({args.eval_episodes} episodes)")
