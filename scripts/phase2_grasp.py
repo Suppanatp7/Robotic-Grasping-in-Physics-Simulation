@@ -24,10 +24,54 @@ ENV_ID = "FetchPickAndPlace-v4"
 TABLE_HEIGHT = 0.425  # ความสูงของศูนย์กลางลูกบาศก์เมื่อวางบนโต๊ะ (เมตร)
 
 
-def make_env(render_mode=None):
+class StartGrasped(gym.Wrapper):
+    """เริ่มบาง episode โดยมีวัตถุอยู่ใน gripper แล้ว (ใช้ตอนเทรนเท่านั้น)
+
+    การสำรวจแบบสุ่มแทบไม่เคยแตะวัตถุ HER จึงไม่มีอะไรให้เรียน
+    วิธีนี้มาจาก Andrychowicz et al. 2017 (Hindsight Experience Replay)
+    """
+
+    def __init__(self, env, prob: float):
+        super().__init__(env)
+        self.prob = prob
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        if self.unwrapped.np_random.random() < self.prob:
+            obs = self._grasp(obs)
+        return obs, info
+
+    def _grasp(self, obs):
+        # step ที่ unwrapped: ไม่นับรวมใน TimeLimit และไม่เข้า replay buffer
+        # (ความสูงเหนือวัตถุ, คำสั่ง gripper: 1=เปิด -1=ปิด, จำนวน step)
+        for height, gripper, steps in [(0.10, 1, 10), (0.0, 1, 8), (0.0, -1, 5)]:
+            for _ in range(steps):
+                target = obs["achieved_goal"] + [0, 0, height]
+                move = np.clip((target - obs["observation"][:3]) / 0.05, -1, 1)
+                obs = self.unwrapped.step(np.append(move, gripper).astype(np.float32))[0]
+        return obs
+
+
+class ExploringSAC(SAC):
+    """SAC ที่สุ่ม action ล้วนเป็นบางครั้ง เพราะ entropy ของ SAC หดเร็วเกินไปใน sparse reward"""
+
+    random_action_prob = 0.0
+
+    def _sample_action(self, learning_starts, action_noise=None, n_envs=1):
+        action, buffer_action = super()._sample_action(learning_starts, action_noise, n_envs)
+        explore = np.random.random(n_envs) < self.random_action_prob
+        if explore.any():
+            action, buffer_action = action.copy(), buffer_action.copy()
+            action[explore] = [self.action_space.sample() for _ in range(explore.sum())]
+            buffer_action[explore] = self.policy.scale_action(action[explore])
+        return action, buffer_action
+
+
+def make_env(render_mode=None, grasped_prob=0.0):
     # ลงทะเบียนในนี้ เพราะ process ย่อยของ SubprocVecEnv บน Windows เริ่มจากศูนย์
     gym.register_envs(gymnasium_robotics)
-    return gym.make(ENV_ID, reward_type="sparse", render_mode=render_mode)
+    env = gym.make(ENV_ID, reward_type="sparse", render_mode=render_mode)
+    return StartGrasped(env, grasped_prob) if grasped_prob > 0 else env
 
 
 class CheckpointWithBuffer(BaseCallback):
@@ -63,17 +107,19 @@ def train(args):
     torch.set_num_threads(args.threads)
 
     vec_cls = SubprocVecEnv if args.n_envs > 1 else DummyVecEnv
-    env = make_vec_env(make_env, n_envs=args.n_envs, seed=args.seed, vec_env_cls=vec_cls)
+    env = make_vec_env(make_env, n_envs=args.n_envs, seed=args.seed, vec_env_cls=vec_cls,
+                       env_kwargs=dict(grasped_prob=args.grasped_prob))
+    # eval เริ่มแบบปกติเสมอ ไม่มีการช่วยจับ
     eval_env = make_vec_env(make_env, n_envs=1, seed=args.seed + 10_000)
 
     if args.resume:
-        model = SAC.load(out_dir / "last", env=env, device=args.device)
+        model = ExploringSAC.load(out_dir / "last", env=env, device=args.device)
         model.load_replay_buffer(out_dir / "buffer.pkl")
         # learn() บวกจำนวน step ที่ทำไปแล้วเข้าไปเอง จึงส่งเฉพาะส่วนที่เหลือ
         remaining = args.timesteps - model.num_timesteps
         print(f"Resume ที่ {model.num_timesteps} steps")
     else:
-        model = SAC(
+        model = ExploringSAC(
             "MultiInputPolicy",
             env,
             replay_buffer_class=HerReplayBuffer,
@@ -82,8 +128,8 @@ def train(args):
             buffer_size=1_000_000,
             learning_starts=max(1_000, 100 * args.n_envs),  # HER ต้องมี episode ที่จบแล้วก่อน
             batch_size=args.batch_size,
-            gamma=0.95,
-            tau=0.05,
+            gamma=args.gamma,
+            tau=args.tau,
             train_freq=1,
             gradient_steps=args.gradient_steps,
             policy_kwargs=dict(net_arch=[256, 256, 256]),
@@ -92,6 +138,7 @@ def train(args):
             seed=args.seed,
             verbose=1,
         )
+        model.random_action_prob = args.random_action_prob
         remaining = args.timesteps
 
     if remaining > 0:
@@ -125,7 +172,7 @@ def evaluate(args):
     เป้าหมายบนโต๊ะทำสำเร็จได้ด้วยการดันโดยไม่ต้องหยิบ
     เฉพาะเป้าหมายกลางอากาศจึงพิสูจน์ว่า policy หยิบวัตถุได้จริง
     """
-    model = SAC.load(ROOT / "models" / args.run_name / "best_model", device="cpu",
+    model = ExploringSAC.load(ROOT / "models" / args.run_name / "best_model", device="cpu",
                      custom_objects=dict(replay_buffer_class=None, replay_buffer_kwargs={}))
     env = make_env(render_mode="rgb_array")
     results, frames = [], []
@@ -165,7 +212,11 @@ def parse_args():
     p.add_argument("--n-envs", type=int, default=8)
     p.add_argument("--gradient-steps", type=int, default=4)
     p.add_argument("--batch-size", type=int, default=256)
-    p.add_argument("--threads", type=int, default=8)
+    p.add_argument("--gamma", type=float, default=0.95)
+    p.add_argument("--tau", type=float, default=0.05)
+    p.add_argument("--grasped-prob", type=float, default=0.5)
+    p.add_argument("--random-action-prob", type=float, default=0.2)
+    p.add_argument("--threads", type=int, default=4)
     p.add_argument("--device", default="cpu")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--eval-every", type=int, default=20_000)
