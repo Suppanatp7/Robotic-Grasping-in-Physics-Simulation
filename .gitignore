@@ -1,3 +1,7 @@
 __pycache__/
 *.egg-info/
 .pytest_cache/
+
+# checkpoint สำหรับเทรนต่อ (ไฟล์ใหญ่)
+buffer.pkl
+*.tmp.*
