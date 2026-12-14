@@ -134,8 +134,8 @@ def evaluate(args):
             if ep < args.gif_episodes:
                 frames.append(venv.render())
         successes.append(float(infos[0].get("is_success", 0.0)))
-        # obs ก่อน auto-reset (ค่าดิบ ไม่ผ่าน normalize)
-        term = infos[0]["terminal_observation"]
+        # VecNormalize normalize terminal_observation ด้วย จึงต้องแปลงกลับเป็นหน่วยเมตรก่อนวัดระยะ
+        term = venv.unnormalize_obs(infos[0]["terminal_observation"])
         final_dists.append(
             np.linalg.norm(term["achieved_goal"] - term["desired_goal"])
         )

@@ -1,0 +1,19 @@
+name: grasp-sim
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - mujoco>=3.1
+      - gymnasium>=1.0
+      - gymnasium-robotics>=1.3
+      - stable-baselines3>=2.4
+      - torch
+      - numpy
+      - opencv-python
+      - imageio
+      - tensorboard
+      - pytest
+      - -e .
