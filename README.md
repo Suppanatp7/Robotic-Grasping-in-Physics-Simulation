@@ -1,12 +1,12 @@
 # Robotic Grasping in Physics Simulation
 
-A modular robot-learning project built on **MuJoCo**, **Gymnasium-Robotics** and **Stable-Baselines3 (PPO)**.
+A modular robot-learning project built on **MuJoCo**, **Gymnasium-Robotics** and **Stable-Baselines3 (PPO, SAC + HER)**.
 The goal is to progress from closed-loop reaching to vision-based grasping with sim-to-real-oriented training.
 
 | Phase | Topic | Status |
 |---|---|---|
 | 1 | Baseline reaching with PPO (FetchReach) | Done |
-| 2 | RGB-D perception (OpenCV) + pick-and-place | Perception done, grasping next |
+| 2 | RGB-D perception (OpenCV) + pick-and-place | Perception and grasping done; PPO comparison and camera-driven grasping in progress |
 | 3 | Domain randomization (mass, friction, color, light, sensor noise) | Planned |
 
 ![Phase 1 demo](media/phase1_reach_demo.gif)
@@ -15,7 +15,7 @@ The goal is to progress from closed-loop reaching to vision-based grasping with 
 
 - Python 3.10 (Conda), Windows laptop, CPU only (no external hardware)
 - MuJoCo >= 3.1, Gymnasium, Gymnasium-Robotics
-- Stable-Baselines3 (PPO), PyTorch
+- Stable-Baselines3 (PPO, SAC + HER), PyTorch
 - OpenCV, NumPy, imageio, TensorBoard
 
 ## Setup
@@ -79,6 +79,44 @@ The < 1 cm target is met whenever the cube is not flagged. Flagged positions sho
 - The cube is recolored magenta, its size is assumed known, and it must lie flat on the table.
 - Color and depth are noise-free; sensor noise is part of Phase 3.
 - The detector is not connected to a policy yet.
+
+## Phase 2: Pick-and-Place with SAC + HER
+
+```bash
+python scripts/phase2_grasp.py --mode train --seed 0 --run-name sac_her_seed0   # 1M steps
+python scripts/phase2_grasp.py --mode train --resume                            # continue after an interruption
+python scripts/phase2_grasp.py --mode eval --run-name sac_her_seed0
+```
+
+![Pick-and-place demo](media/phase2_grasp_demo.gif)
+
+**Results** (best checkpoint of each seed, 200 deterministic episodes, success = within 5 cm at the last step)
+
+| Goals | Seed 0 | Seed 1 |
+|---|---|---|
+| All | 200/200 | 200/200 |
+| Must lift the cube (> 5 cm) | 79/79 | 79/79 |
+| Median final error, all goals | 20.0 mm | 13.8 mm |
+
+Training took about 5.1 hours on a laptop CPU with both seeds running at once.
+Lifting goals are reported separately because goals near the table can be reached by pushing.
+
+**What made it work**
+
+| Training setup | Steps | All goals | Must lift |
+|---|---|---|---|
+| SAC + HER only | 300k | 4.0% | 0/79 |
+| + grasped starts and random actions | 200k | 87.5% | 63/79 |
+
+- Without help, the cube moved in only about 5% of training episodes, so HER had almost nothing to relabel.
+- Half of the **training** episodes start with the cube already grasped by a short script
+  (as in Andrychowicz et al., 2017), and 20% of training actions are random.
+- **Evaluation always uses the standard start**, with no assistance.
+- The two changes were added together, so their separate effects were not measured.
+
+**Limitations**
+- The policy reads the cube position from the simulator; it does not use the camera yet.
+- Two seeds, one cube size, and no physics or sensor variation.
 
 ## Roadmap
 

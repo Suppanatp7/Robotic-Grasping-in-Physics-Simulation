@@ -5,3 +5,11 @@ __pycache__/
 # checkpoint สำหรับเทรนต่อ (ไฟล์ใหญ่)
 buffer.pkl
 *.tmp.*
+
+# ผลการทดลองชั่วคราวและ log ข้อความ
+last.zip
+logs/*.txt
+logs/test*
+logs/failed*
+models/test*
+models/failed*

@@ -67,10 +67,10 @@ class ExploringSAC(SAC):
         return action, buffer_action
 
 
-def make_env(render_mode=None, grasped_prob=0.0):
+def make_env(render_mode=None, grasped_prob=0.0, reward_type="sparse"):
     # ลงทะเบียนในนี้ เพราะ process ย่อยของ SubprocVecEnv บน Windows เริ่มจากศูนย์
     gym.register_envs(gymnasium_robotics)
-    env = gym.make(ENV_ID, reward_type="sparse", render_mode=render_mode)
+    env = gym.make(ENV_ID, reward_type=reward_type, render_mode=render_mode)
     return StartGrasped(env, grasped_prob) if grasped_prob > 0 else env
 
 
@@ -173,17 +173,22 @@ def evaluate(args):
     เฉพาะเป้าหมายกลางอากาศจึงพิสูจน์ว่า policy หยิบวัตถุได้จริง
     """
     model = ExploringSAC.load(ROOT / "models" / args.run_name / "best_model", device="cpu",
-                     custom_objects=dict(replay_buffer_class=None, replay_buffer_kwargs={}))
+                              custom_objects=dict(replay_buffer_class=None, replay_buffer_kwargs={}))
+    run_episodes(lambda obs: model.predict(obs, deterministic=True)[0], args)
+
+
+def run_episodes(policy, args):
     env = make_env(render_mode="rgb_array")
-    results, frames = [], []
+    results, frames, recorded = [], [], 0
     for ep in range(args.eval_episodes):
         obs, _ = env.reset(seed=1_000_000 + args.seed + ep)  # ไม่ซ้ำกับ seed ตอนเทรน
         height = obs["desired_goal"][2] - TABLE_HEIGHT
+        record = height > 0.05 and recorded < args.gif_episodes  # GIF แสดงเฉพาะเป้าหมายที่ต้องยก
+        recorded += record
         truncated = False
         while not truncated:
-            action, _ = model.predict(obs, deterministic=True)
-            obs, _, _, truncated, info = env.step(action)
-            if ep < args.gif_episodes:
+            obs, _, _, truncated, info = env.step(policy(obs))
+            if record:
                 frames.append(env.render())
         error = np.linalg.norm(obs["achieved_goal"] - obs["desired_goal"])
         results.append((height, info["is_success"], error))
