@@ -62,3 +62,14 @@ def test_camera_once_ignores_later_detections():
 def test_reset_without_detection_fails_loudly():
     with pytest.raises(RuntimeError):
         CubeTracker().reset(None, GRIP)
+
+
+def test_replace_cube_state_can_keep_true_goal_for_her():
+    obs = {"observation": np.zeros(25), "achieved_goal": np.full(3, 7.0), "desired_goal": np.ones(3)}
+    new = replace_cube_state(obs, np.ones(3), np.ones(3), replace_goal=False)
+    np.testing.assert_allclose(new["achieved_goal"], 7.0)
+    np.testing.assert_allclose(new["observation"][3:6], 1.0)
+
+
+def test_tracker_reset_uses_fallback_when_cube_is_hidden():
+    np.testing.assert_allclose(CubeTracker().reset(None, GRIP, fallback=GRIP), GRIP)

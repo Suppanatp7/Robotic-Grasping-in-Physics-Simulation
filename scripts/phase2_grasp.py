@@ -5,6 +5,8 @@ Phase 2 (ส่วนที่ 2): Pick-and-place ด้วย SAC + HER บน 
     python scripts/phase2_grasp.py --mode train --timesteps 1000000
     python scripts/phase2_grasp.py --mode train --resume       # เทรนต่อจาก checkpoint ให้ครบ --timesteps
     python scripts/phase2_grasp.py --mode eval                 # วัดผล best model + GIF
+    python scripts/phase2_grasp.py --mode train --camera --run-name sac_her_camera_seed0
+    python scripts/phase2_grasp.py --mode eval --camera --run-name sac_her_camera_seed0
 """
 import argparse
 from pathlib import Path
@@ -16,6 +18,8 @@ import numpy as np
 import torch
 from stable_baselines3 import SAC, HerReplayBuffer
 from stable_baselines3.common.callbacks import BaseCallback, EvalCallback
+from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
+from stable_baselines3.sac.policies import MultiInputPolicy
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
@@ -67,11 +71,36 @@ class ExploringSAC(SAC):
         return action, buffer_action
 
 
-def make_env(render_mode=None, grasped_prob=0.0, reward_type="sparse"):
+class ActorInput(BaseFeaturesExtractor):
+    """input ของ actor: observation + desired_goal โดยไม่มี achieved_goal
+
+    เมื่อใช้กล้อง achieved_goal คือตำแหน่งจริงจาก simulator (ไว้ให้ HER คิด reward)
+    actor จึงต้องไม่เห็น ส่วน critic ใช้ตอนเทรนเท่านั้น จึงเห็นค่าจริงได้ (asymmetric actor-critic)
+    """
+
+    def __init__(self, observation_space):
+        dim = observation_space["observation"].shape[0] + observation_space["desired_goal"].shape[0]
+        super().__init__(observation_space, features_dim=dim)
+
+    def forward(self, obs):
+        return torch.cat([obs["observation"], obs["desired_goal"]], dim=1)
+
+
+class CameraActorPolicy(MultiInputPolicy):
+    def make_actor(self, features_extractor=None):
+        return super().make_actor(ActorInput(self.observation_space))
+
+
+def make_env(render_mode=None, grasped_prob=0.0, reward_type="sparse", camera=False):
     # ลงทะเบียนในนี้ เพราะ process ย่อยของ SubprocVecEnv บน Windows เริ่มจากศูนย์
     gym.register_envs(gymnasium_robotics)
     env = gym.make(ENV_ID, reward_type=reward_type, render_mode=render_mode)
-    return StartGrasped(env, grasped_prob) if grasped_prob > 0 else env
+    if grasped_prob > 0:
+        env = StartGrasped(env, grasped_prob)
+    if camera:
+        from grasping.envs.camera_obs import CameraCubeObservation
+        env = CameraCubeObservation(env)
+    return env
 
 
 class CheckpointWithBuffer(BaseCallback):
@@ -108,9 +137,10 @@ def train(args):
 
     vec_cls = SubprocVecEnv if args.n_envs > 1 else DummyVecEnv
     env = make_vec_env(make_env, n_envs=args.n_envs, seed=args.seed, vec_env_cls=vec_cls,
-                       env_kwargs=dict(grasped_prob=args.grasped_prob))
+                       env_kwargs=dict(grasped_prob=args.grasped_prob, camera=args.camera))
     # eval เริ่มแบบปกติเสมอ ไม่มีการช่วยจับ
-    eval_env = make_vec_env(make_env, n_envs=1, seed=args.seed + 10_000)
+    eval_env = make_vec_env(make_env, n_envs=1, seed=args.seed + 10_000,
+                            env_kwargs=dict(camera=args.camera))
 
     if args.resume:
         model = ExploringSAC.load(out_dir / "last", env=env, device=args.device)
@@ -120,7 +150,7 @@ def train(args):
         print(f"Resume ที่ {model.num_timesteps} steps")
     else:
         model = ExploringSAC(
-            "MultiInputPolicy",
+            CameraActorPolicy if args.camera else "MultiInputPolicy",
             env,
             replay_buffer_class=HerReplayBuffer,
             replay_buffer_kwargs=dict(n_sampled_goal=4, goal_selection_strategy="future"),
@@ -178,7 +208,7 @@ def evaluate(args):
 
 
 def run_episodes(policy, args):
-    env = make_env(render_mode="rgb_array")
+    env = make_env(render_mode="rgb_array", camera=getattr(args, "camera", False))
     results, frames, recorded = [], [], 0
     for ep in range(args.eval_episodes):
         obs, _ = env.reset(seed=1_000_000 + args.seed + ep)  # ไม่ซ้ำกับ seed ตอนเทรน
@@ -203,7 +233,8 @@ def run_episodes(policy, args):
                   f"  ({int(success[sel].sum())}/{sel.sum()})"
                   f"  final error median {np.median(error[sel]) * 1000:.1f} mm")
     if frames:
-        path = ROOT / "media" / "phase2_grasp_demo.gif"
+        name = "phase2_camera_grasp_demo.gif" if getattr(args, "camera", False) else "phase2_grasp_demo.gif"
+        path = ROOT / "media" / name
         imageio.mimsave(path, frames[::2], duration=0.08, loop=0)
         print(f"[OK] {path}")
 
@@ -213,6 +244,8 @@ def parse_args():
     p.add_argument("--mode", choices=["train", "eval"], required=True)
     p.add_argument("--run-name", default="sac_her_seed0")
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--camera", action="store_true",
+                   help="ให้ actor เห็นตำแหน่งวัตถุจากกล้องแทนค่าจริง (ช้ากว่าเพราะต้องเรนเดอร์ทุก step)")
     p.add_argument("--timesteps", type=int, default=1_000_000)
     p.add_argument("--n-envs", type=int, default=8)
     p.add_argument("--gradient-steps", type=int, default=4)

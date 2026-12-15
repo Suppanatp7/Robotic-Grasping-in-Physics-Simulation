@@ -4,6 +4,7 @@
     0:3 grip_pos   3:6 object_pos   6:9 object_rel_pos   9:11 gripper_state
     11:14 object_rot   14:17 object_velp   17:20 object_velr   20:23 grip_velp   23:25 gripper_vel
 """
+import gymnasium as gym
 import numpy as np
 
 GRIP, OBJ, REL, FINGERS, ROT, VELP, VELR, GRIP_VELP = (
@@ -12,8 +13,11 @@ GRIP, OBJ, REL, FINGERS, ROT, VELP, VELR, GRIP_VELP = (
 )
 
 
-def replace_cube_state(obs, position, prev_position):
+def replace_cube_state(obs, position, prev_position, replace_goal=True):
     """คืน obs ใหม่ที่ใช้ตำแหน่งวัตถุที่ให้มา
+
+    replace_goal=False เก็บ achieved_goal เป็นค่าจริงไว้ ให้ HER คำนวณ reward ได้ถูกต้อง
+    (ในกรณีนี้ actor ต้องไม่อ่าน achieved_goal)
 
     กล้องวัดได้แค่ตำแหน่ง: ความเร็วจึงคำนวณจากผลต่างระหว่าง step
     (Fetch เก็บความเร็วเป็น "ระยะทางต่อ step" อยู่แล้ว) และถือว่าวัตถุไม่หมุน
@@ -25,7 +29,8 @@ def replace_cube_state(obs, position, prev_position):
     o[ROT] = 0.0
     o[VELP] = position - prev_position - o[GRIP_VELP]
     o[VELR] = 0.0
-    obs["achieved_goal"] = position.copy()
+    if replace_goal:
+        obs["achieved_goal"] = position.copy()
     return obs
 
 
@@ -48,10 +53,14 @@ class CubeTracker:
         self.max_offset = max_offset       # วัตถุต้องอยู่ใกล้ gripper ขนาดนี้จึงนับว่าถูกหนีบ
         self.position = None
 
-    def reset(self, detection, grip_pos):
+    def reset(self, detection, grip_pos, fallback=None):
         if detection is None:
-            raise RuntimeError("ไม่พบวัตถุในภาพแรกของ episode")
-        self.position = detection.position.copy()
+            if fallback is None:
+                raise RuntimeError("ไม่พบวัตถุในภาพแรกของ episode")
+            detection_position = np.asarray(fallback, dtype=float)
+        else:
+            detection_position = detection.position
+        self.position = detection_position.copy()
         self._offset = self.position - grip_pos
         self.used_camera = 1
         return self.position
@@ -70,3 +79,62 @@ class CubeTracker:
             self.position = grip_pos + self._offset
         self._offset = self.position - grip_pos
         return self.position
+
+
+class CameraCubeObservation(gym.Wrapper):
+    """ให้ policy เห็นตำแหน่งวัตถุจากกล้องแทนค่าจริง (achieved_goal ยังเป็นค่าจริงสำหรับ HER)"""
+
+    def __init__(self, env, every_step=True):
+        super().__init__(env)
+        # import ที่นี่เพื่อไม่ให้ grasping.envs ต้องโหลด OpenGL เมื่อไม่ได้ใช้กล้อง
+        from grasping.perception import CubeDetector, RGBDCamera
+        from grasping.perception.detector import paint_object
+
+        sim = env.unwrapped
+        paint_object(sim.model)
+        self.camera = RGBDCamera(sim.model, sim.data)
+        self.detector = CubeDetector()
+        self.tracker = CubeTracker(every_step=every_step)
+        self.prev = None
+
+    def _detect(self):
+        return self.detector.detect(*self.camera.capture(), self.camera.params)
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        o = obs["observation"]
+        # ถ้าเริ่มแบบถือวัตถุอยู่แล้วกล้องอาจมองไม่เห็น: ประมาณว่าอยู่ที่ gripper
+        self.prev = self.tracker.reset(self._detect(), o[GRIP], fallback=o[GRIP])
+        return replace_cube_state(obs, self.prev, self.prev, replace_goal=False), info
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        o = obs["observation"]
+        position = self.tracker.update(self._detect(), o[GRIP], o[FINGERS])
+        out = replace_cube_state(obs, position, self.prev, replace_goal=False)
+        self.prev = position
+        return out, reward, terminated, truncated, info
+
+    def render(self):
+        # ใช้ mujoco.Renderer ตัวที่สองแทน renderer ของ env: ถ้าเปิด renderer ของ env (glfw)
+        # คู่กับกล้อง OpenGL context จะชนกันและได้ภาพดำ มุมกล้องเหมือนค่า default ของ Fetch
+        import mujoco
+        from gymnasium_robotics.envs.fetch.fetch_env import DEFAULT_CAMERA_CONFIG
+
+        sim = self.env.unwrapped
+        if not hasattr(self, "_viewer"):
+            self._viewer = mujoco.Renderer(sim.model, 480, 480)
+            self._view_cam = mujoco.MjvCamera()
+            for key, value in DEFAULT_CAMERA_CONFIG.items():
+                if isinstance(value, np.ndarray):
+                    getattr(self._view_cam, key)[:] = value
+                else:
+                    setattr(self._view_cam, key, value)
+        self._viewer.update_scene(sim.data, camera=self._view_cam)
+        return self._viewer.render().copy()
+
+    def close(self):
+        self.camera.close()
+        if hasattr(self, "_viewer"):
+            self._viewer.close()
+        super().close()
