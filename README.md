@@ -6,7 +6,7 @@ The goal is to progress from closed-loop reaching to vision-based grasping with 
 | Phase | Topic | Status |
 |---|---|---|
 | 1 | Baseline reaching with PPO (FetchReach) | Done |
-| 2 | RGB-D perception (OpenCV) + pick-and-place | Perception and grasping done; PPO comparison and camera-driven grasping in progress |
+| 2 | RGB-D perception (OpenCV) + pick-and-place | Perception, grasping and PPO comparison done; camera-driven grasping next |
 | 3 | Domain randomization (mass, friction, color, light, sensor noise) | Planned |
 
 ![Phase 1 demo](media/phase1_reach_demo.gif)
@@ -114,6 +114,22 @@ Lifting goals are reported separately because goals near the table can be reache
 - **Evaluation always uses the standard start**, with no assistance.
 - The two changes were added together, so their separate effects were not measured.
 
+**Comparison with PPO** (`scripts/phase2_ppo.py`, 200 episodes, unassisted starts)
+
+| Method | Training steps | All goals | Must lift |
+|---|---|---|---|
+| Do nothing (zero action) | - | 4.0% | 0/79 |
+| PPO, dense reward, seed 0 | 5M | 4.0% | 0/79 |
+| PPO, dense reward, seed 1 | 5M | 4.0% | 0/79 |
+| SAC + HER, seeds 0 and 1 | 1M | 100% | 79/79 |
+
+- PPO cannot use HER, so it gets the dense reward (`-distance` from cube to goal), plus the same grasped
+  starts, random seeds and evaluation. Each PPO run took about 1.4 hours (about 1,000 steps/s).
+- PPO scored the same as doing nothing: in 8 of the 200 episodes the goal is already within 5 cm of the cube.
+- Its training reward still improved (about -13.5 to -8), probably from the grasped starts alone.
+  The dense reward gives no signal for moving the gripper to the cube, so PPO never learned to grasp.
+- PPO was not tuned, so this shows that this setup fails, not that PPO cannot learn the task.
+
 **Limitations**
 - The policy reads the cube position from the simulator; it does not use the camera yet.
 - Two seeds, one cube size, and no physics or sensor variation.
@@ -121,7 +137,7 @@ Lifting goals are reported separately because goals near the table can be reache
 ## Roadmap
 
 **Phase 2: Grasping (remaining)**
-- FetchPickAndPlace; PPO baseline vs SAC + HER
+- Drive the grasping policy with the camera detector instead of the simulator's cube position
 
 **Phase 3: Domain randomization**
 - Gymnasium wrappers randomizing object mass, friction, color, lighting
