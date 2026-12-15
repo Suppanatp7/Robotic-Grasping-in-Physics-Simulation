@@ -6,7 +6,7 @@ The goal is to progress from closed-loop reaching to vision-based grasping with 
 | Phase | Topic | Status |
 |---|---|---|
 | 1 | Baseline reaching with PPO (FetchReach) | Done |
-| 2 | RGB-D perception (OpenCV) + pick-and-place | Perception, grasping and PPO comparison done; camera-driven grasping next |
+| 2 | RGB-D perception (OpenCV) + pick-and-place | Perception, grasping and PPO comparison done; camera-driven grasping works at 69-78%; retraining next |
 | 3 | Domain randomization (mass, friction, color, light, sensor noise) | Planned |
 
 ![Phase 1 demo](media/phase1_reach_demo.gif)
@@ -130,14 +130,35 @@ Lifting goals are reported separately because goals near the table can be reache
   The dense reward gives no signal for moving the gripper to the cube, so PPO never learned to grasp.
 - PPO was not tuned, so this shows that this setup fails, not that PPO cannot learn the task.
 
+**Grasping from the camera** (`scripts/phase2_camera_grasp.py`, same trained policy, no retraining, 200 episodes)
+
+The cube's position, velocity and rotation in the policy's input are replaced with camera-based estimates.
+The camera measures only position, so velocity comes from the change between steps and rotation is set to zero.
+
+| What the policy sees | Seed 0 all | Seed 0 must lift | Seed 1 all | Seed 1 must lift |
+|---|---|---|---|---|
+| True cube state (as in training) | 100% | 79/79 | 100% | 79/79 |
+| True position only (velocity from differences, no rotation) | 99.5% | 78/79 | 100% | 79/79 |
+| Camera once at the start, then follow the gripper while gripped | 77.5% | 66/79 | 69.0% | 61/79 |
+| Camera every step, ignoring partly hidden views | 44.5% | 39/79 | 54.5% | 49/79 |
+| Camera every step, including partly hidden views | 1.0% | 1/79 | 6.0% | 0/79 |
+
+- Velocity and rotation are not the problem: the true position alone keeps 99.5-100%.
+- The policy does not grip the cube cleanly. It nudges, tips and scoops it, often moving it several
+  centimeters before a stable grip, so a position seen once can go stale.
+- During that contact the gripper hides part of the cube, and the camera estimate is off by about 2-3 cm.
+  The policy was trained on exact positions and does not tolerate that, so looking more often makes it worse.
+- "Gripped" is detected from the sum of the two finger widths, which a real robot measures with encoders.
+  The policy often grips off-center, so the width of each finger alone is unreliable.
+
 **Limitations**
-- The policy reads the cube position from the simulator; it does not use the camera yet.
+- With the camera instead of the simulator's cube position, success drops from 100% to 69-78%.
 - Two seeds, one cube size, and no physics or sensor variation.
 
 ## Roadmap
 
 **Phase 2: Grasping (remaining)**
-- Drive the grasping policy with the camera detector instead of the simulator's cube position
+- Retrain the grasping policy with camera estimates (or camera-like noise) in its input, to close the gap from 69-78% to 100%
 
 **Phase 3: Domain randomization**
 - Gymnasium wrappers randomizing object mass, friction, color, lighting
@@ -149,7 +170,8 @@ Lifting goals are reported separately because goals near the table can be reache
 ```
 robotic-grasping-sim/
 ├── src/grasping/perception/   # RGB-D camera, cube detector
-├── scripts/                   # phase1_reach.py, phase2_perception.py
+├── src/grasping/envs/         # camera-based cube state for the policy
+├── scripts/                   # phase1_reach.py, phase2_*.py
 ├── tests/
 ├── envs/                      # placeholder for Phase 3 wrappers
 └── models/  logs/  media/
