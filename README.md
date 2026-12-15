@@ -6,7 +6,7 @@ The goal is to progress from closed-loop reaching to vision-based grasping with 
 | Phase | Topic | Status |
 |---|---|---|
 | 1 | Baseline reaching with PPO (FetchReach) | Done |
-| 2 | RGB-D perception (OpenCV) + pick-and-place | Perception, grasping and PPO comparison done; camera-driven grasping works at 69-78%; retraining next |
+| 2 | RGB-D perception (OpenCV) + pick-and-place | Done: grasping from the camera at 97-98.5% |
 | 3 | Domain randomization (mass, friction, color, light, sensor noise) | Planned |
 
 ![Phase 1 demo](media/phase1_reach_demo.gif)
@@ -151,16 +151,37 @@ The camera measures only position, so velocity comes from the change between ste
 - "Gripped" is detected from the sum of the two finger widths, which a real robot measures with encoders.
   The policy often grips off-center, so the width of each finger alone is unreliable.
 
+**Retraining with the camera in the loop**
+
+```bash
+python scripts/phase2_grasp.py --mode train --camera --timesteps 600000 --seed 0 --run-name sac_her_camera_seed0
+python scripts/phase2_grasp.py --mode eval --camera --run-name sac_her_camera_seed0
+```
+
+![Camera-driven pick-and-place](media/phase2_camera_grasp_demo.gif)
+
+The policy is trained from scratch with the camera every step (partly hidden views ignored, following the
+gripper while gripped), so it learns to work with the camera's errors instead of exact positions.
+Only the actor sees camera estimates. The critic and HER still use the true cube position, which
+is used only during training (asymmetric actor-critic). Same 200 evaluation episodes, unassisted starts:
+
+| Policy | Seed 0 all | Seed 0 must lift | Seed 1 all | Seed 1 must lift |
+|---|---|---|---|---|
+| Trained on true state, camera added afterwards (best mode above) | 77.5% | 66/79 | 69.0% | 61/79 |
+| **Trained with the camera** (600k steps) | **97.0%** | **77/79** | **98.5%** | **77/79** |
+
+- Median final error: 22.7 mm (seed 0) and 23.7 mm (seed 1), against 20.0 and 13.8 mm with the true state.
+- The same camera mode that scored 44.5-54.5% with the old policy now scores 97-98.5%.
+- Training took about 11 hours for both seeds at once, because the camera renders an image every step.
+  Part of that was a slowdown while the screen was off; the first 300k steps took about 2.7 hours.
+
 **Limitations**
-- With the camera instead of the simulator's cube position, success drops from 100% to 69-78%.
+- With the camera, success is 97-98.5% instead of 100%, and the cube ends up a few millimetres farther from the goal.
 - Two seeds, one cube size, and no physics or sensor variation.
 
 ## Roadmap
 
-**Phase 2: Grasping (remaining)**
-- Retrain the grasping policy with camera estimates (or camera-like noise) in its input, to close the gap from 69-78% to 100%
-
-**Phase 3: Domain randomization**
+**Phase 3: Domain randomization** (not started)
 - Gymnasium wrappers randomizing object mass, friction, color, lighting
 - Observation and depth noise
 - Compare policies trained with and without DR on out-of-distribution parameters

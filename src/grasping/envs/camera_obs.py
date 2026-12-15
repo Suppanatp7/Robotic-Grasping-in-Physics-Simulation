@@ -115,6 +115,26 @@ class CameraCubeObservation(gym.Wrapper):
         self.prev = position
         return out, reward, terminated, truncated, info
 
+    def render(self):
+        # ใช้ mujoco.Renderer ตัวที่สองแทน renderer ของ env: ถ้าเปิด renderer ของ env (glfw)
+        # คู่กับกล้อง OpenGL context จะชนกันและได้ภาพดำ มุมกล้องเหมือนค่า default ของ Fetch
+        import mujoco
+        from gymnasium_robotics.envs.fetch.fetch_env import DEFAULT_CAMERA_CONFIG
+
+        sim = self.env.unwrapped
+        if not hasattr(self, "_viewer"):
+            self._viewer = mujoco.Renderer(sim.model, 480, 480)
+            self._view_cam = mujoco.MjvCamera()
+            for key, value in DEFAULT_CAMERA_CONFIG.items():
+                if isinstance(value, np.ndarray):
+                    getattr(self._view_cam, key)[:] = value
+                else:
+                    setattr(self._view_cam, key, value)
+        self._viewer.update_scene(sim.data, camera=self._view_cam)
+        return self._viewer.render().copy()
+
     def close(self):
         self.camera.close()
+        if hasattr(self, "_viewer"):
+            self._viewer.close()
         super().close()

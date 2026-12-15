@@ -233,7 +233,8 @@ def run_episodes(policy, args):
                   f"  ({int(success[sel].sum())}/{sel.sum()})"
                   f"  final error median {np.median(error[sel]) * 1000:.1f} mm")
     if frames:
-        path = ROOT / "media" / "phase2_grasp_demo.gif"
+        name = "phase2_camera_grasp_demo.gif" if getattr(args, "camera", False) else "phase2_grasp_demo.gif"
+        path = ROOT / "media" / name
         imageio.mimsave(path, frames[::2], duration=0.08, loop=0)
         print(f"[OK] {path}")
 
